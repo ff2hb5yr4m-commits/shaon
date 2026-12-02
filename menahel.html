@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#1240e0">
+<title>שעון נוכחות — מנהל</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="common.css">
+</head>
+<body>
+<header class="top">
+  <h1><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M9 2h6"/></svg>שעון נוכחות · מנהל</h1>
+  <div class="acct" id="acct" hidden><span id="who"></span><button id="out">יציאה</button></div>
+</header>
+<main>
+  <section class="view card" id="v-load" style="text-align:center"><p id="loadmsg">טוען…</p></section>
+
+  <section class="view" id="v-sign" hidden>
+    <div class="card signin">
+      <h2>כניסת מנהל</h2>
+      <p class="sub">מתחברים עם חשבון הגוגל של המנהל.</p>
+      <button class="gbtn" id="gsign"></button>
+    </div>
+  </section>
+
+  <section class="view" id="v-deny" hidden>
+    <div class="card signin">
+      <h2>אין הרשאת מנהל</h2>
+      <p class="sub" id="denyTxt"></p>
+      <a class="pri" href="oved.html" style="display:inline-flex;align-items:center;min-height:44px;padding:0 18px;border-radius:12px;text-decoration:none">לשעון של העובדים</a>
+    </div>
+  </section>
+
+  <section class="view mgr" id="v-mgr" hidden>
+    <div class="card">
+      <div class="ehead"><h3>עובדים</h3><span class="note" id="nowIn"></span></div>
+      <div class="elist" id="elist"></div>
+    </div>
+    <div class="card" id="detail"></div>
+  </section>
+</main>
+
+<dialog id="qrD">
+  <h2>הוספת עובד/ת</h2>
+  <p class="sub" style="margin:0">העובד/ת סורק/ת, מתחבר/ת עם גוגל וממלא/ת פרטים — ונפתחת לו/ה טבלה חדשה אצלך.</p>
+  <div class="qr" id="qr"></div>
+  <div class="url" id="qrUrl"></div>
+  <div class="row"><button class="sec" id="copyUrl">העתקת קישור</button><button class="ghost" id="qrClose">סגירה</button></div>
+</dialog>
+
+<dialog id="edD">
+  <h2 id="edT" tabindex="-1" style="outline:none">עריכת משמרת</h2>
+  <form id="edF">
+    <label for="edDate">תאריך</label><input id="edDate" type="date" required>
+    <div class="row" style="margin-top:0"><div><label for="edIn">כניסה</label><input id="edIn" type="time" required></div><div><label for="edOut">יציאה</label><input id="edOut" type="time" required></div></div>
+    <p class="note">יציאה לפני הכניסה נחשבת למחרת (משמרת לילה).</p>
+    <div class="row"><button class="pri" type="submit">שמירה</button><button class="ghost" type="button" id="edCancel">ביטול</button></div>
+    <div class="row" style="margin-top:6px"><button class="dang" type="button" id="edDel">מחיקת המשמרת</button></div>
+  </form>
+</dialog>
+
+<dialog id="clrD">
+  <h2 tabindex="-1" id="clrT" style="outline:none">ניקוי נתונים ישנים</h2>
+  <p class="sub" style="margin:0">מוחק את כל המשמרות של כל העובדים שהתחילו לפני התאריך שתבחרו. העובדים עצמם נשארים.</p>
+  <div class="warn">מומלץ קודם לייצא לאקסל ולשמור גיבוי JSON — אין דרך לשחזר אחרי מחיקה.</div>
+  <label for="clrDate">למחוק משמרות לפני</label><input id="clrDate" type="date">
+  <div class="row"><button class="dang" id="clrGo" style="border:1.5px solid var(--out)">מחיקה</button><button class="ghost" id="clrCancel">ביטול</button></div>
+</dialog>
+
+<div class="toast" id="toast"></div>
+
+<script src="firebase-config.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="common.js"></script>
+<script>
+{
+const MGR=(window.MANAGER_EMAILS||[]).map(s=>String(s).toLowerCase());
+let user=null,emps={},raws={},shiftsBy={},shSubs={},empSub=null,sel=null,month=ym(Date.now());
+$('#gsign').innerHTML=GICON+'<span>התחברות עם Google</span>';
+$('#gsign').addEventListener('click',signIn);
+$('#out').addEventListener('click',()=>auth.signOut());
+
+function stopAll(){empSub&&empSub();empSub=null;for(const k in shSubs)shSubs[k]();shSubs={};emps={};raws={};shiftsBy={};sel=null}
+if(!configured||!auth){$('#loadmsg').textContent='האפליקציה עוד לא הוגדרה: צריך למלא את הקובץ firebase-config.js.'}
+else auth.onAuthStateChanged(u=>{
+  stopAll();user=u;$('#acct').hidden=!u;
+  if(!u){show('v-sign');return}
+  $('#who').textContent=u.email||'';
+  if(!MGR.includes(String(u.email||'').toLowerCase())){$('#denyTxt').textContent='החשבון '+(u.email||'')+' לא מוגדר כמנהל.';show('v-deny');return}
+  show('v-mgr');renderMgr();
+  empSub=fs.collection('employees').onSnapshot(q=>{
+    emps={};raws={};
+    for(const d of q.docs){raws[d.id]=d.data();emps[d.id]=d.data({serverTimestamps:'estimate'})}
+    syncShiftSubs();renderMgr();
+  },e=>{fail(e);if(e.code==='permission-denied'){$('#denyTxt').textContent='המייל מוגדר בקובץ ההגדרות אבל לא בחוקי האבטחה (firestore.rules).';show('v-deny')}});
+});
+
+/* one live subscription per employee for the month on screen */
+function syncShiftSubs(){
+  const [a,b]=monthRange(month);
+  for(const id in shSubs)if(!emps[id]){shSubs[id]();delete shSubs[id];delete shiftsBy[id]}
+  for(const id in emps)if(!shSubs[id]){
+    shSubs[id]=fs.collection('employees/'+id+'/shifts').where('i','>=',TS.fromMillis(a)).where('i','<',TS.fromMillis(b)).onSnapshot(q=>{
+      shiftsBy[id]=q.docs.map(d=>{const x=d.data({serverTimestamps:'estimate'});return{id:d.id,i:toMs(x.i),o:toMs(x.o)}});
+      renderMgr();
+    },fail);
+  }
+}
+function setMonth(m){month=m||ym(Date.now());for(const id in shSubs)shSubs[id]();shSubs={};shiftsBy={};syncShiftSubs();renderMgr()}
+
+const listOf=id=>shiftsBy[id]||[];
+function renderMgr(){
+  const ids=Object.keys(emps).sort((a,b)=>(!!emps[b].open-!!emps[a].open)||String(emps[a].name).localeCompare(String(emps[b].name),'he'));
+  const inNow=ids.filter(id=>emps[id].open).length;
+  $('#nowIn').textContent=inNow?inNow+' במשמרת עכשיו':'';
+  $('#elist').innerHTML=ids.map(id=>{const d=emps[id],o=toMs(d.open);
+    return `<button class="ebtn" data-id="${esc(id)}" aria-current="${id===sel}"><span class="av${o?' on':''}">${esc((String(d.name||'?').trim()[0])||'?')}</span><span class="n">${esc(d.name)}<small>${o?'במשמרת מאז '+esc(fT(o)):esc(d.position||'לא במשמרת')}</small></span><span class="h">${esc(fH(sumMs(listOf(id))))}</span></button>`}).join('')
+    ||'<div class="empty">עוד אין עובדים.<br>פתחו את התפריט ⋮ ובחרו "הוספת עובד".</div>';
+  if(sel&&!emps[sel])sel=null;
+  if(!sel&&ids.length&&matchMedia('(min-width:900px)').matches)sel=ids[0];
+  renderDetail();
+}
+$('#elist').addEventListener('click',e=>{const b=e.target.closest('.ebtn');if(!b)return;sel=b.dataset.id;renderMgr();if(innerWidth<900)$('#detail').scrollIntoView({behavior:'smooth'})});
+
+const ic={
+ add:'<path d="M15 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1M8.5 10a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7M19 8v6M22 11h-6"/>',
+ shift:'<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2"/>',
+ xls:'<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M9 13l4 5M13 13l-4 5"/>',
+ json:'<path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1M16 3h1a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0-2 2v5a2 2 0 0 1-2 2h-1"/>',
+ clean:'<path d="M3 6h18M19 6l-1 14H6L5 6M10 11v6M14 11v6"/>',
+ rm:'<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>'};
+const mi=(id,icon,txt,cls='')=>`<button role="menuitem" class="mi ${cls}" id="${id}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ic[icon]}</svg><span>${txt}</span></button>`;
+function menuHtml(hasEmp){
+  return `<div class="menu"><button class="mbtn" id="mBtn" aria-label="תפריט" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button>
+   <div class="mpop" role="menu" hidden>${mi('addEmp','add','הוספת עובד (QR)')}${hasEmp?mi('addShift','shift','הוספת משמרת ידנית'):''}<hr>${mi('xlsx','xls','ייצוא לאקסל (כל העובדים)')}${mi('json','json','גיבוי JSON (כל הנתונים)')}${mi('clean','clean','ניקוי נתונים ישנים','dang')}${hasEmp?'<hr>'+mi('rmEmp','rm','הסרת העובד/ת','dang'):''}</div></div>`;
+}
+function setMenu(open){const b=$('#mBtn'),p=document.querySelector('.mpop');if(!b||!p)return;p.hidden=!open;b.setAttribute('aria-expanded',String(open));if(open)p.querySelector('.mi')?.focus()}
+document.addEventListener('click',e=>{if(!e.target.closest('.menu'))setMenu(false)});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')setMenu(false)});
+
+function renderDetail(){
+  const box=$('#detail');
+  if(!sel){box.innerHTML=menuHtml(false)+'<div class="empty" style="padding-top:40px">בחרו עובד/ת מהרשימה כדי לראות את טבלת השעות</div>';return}
+  const hf=period.mgr,d=emps[sel],o=toMs(d.open),list=listOf(sel).filter(s=>s.o&&inHalf(s.i,hf)),tot=sumMs(list),rate=Number(d.rate)||0,days=groupDays(listOf(sel),o,month,hf);
+  box.innerHTML=menuHtml(true)+`<div class="dhead"><div class="who"><h2>${esc(d.name)}</h2><div class="meta">${esc([d.position,d.phone,d.email].filter(Boolean).join(' · '))}</div></div>
+   <div class="tools"><div><label for="mon">חודש</label><input type="month" id="mon" value="${esc(month)}"></div><div><label for="rate">שכר לשעה</label><input id="rate" class="rate" type="number" inputmode="decimal" min="0" step="0.5" value="${rate||''}" placeholder="₪"></div></div></div>
+   <div class="tot"><div class="stat"><b>${days.length}</b><span>ימי עבודה</span></div><div class="stat"><b>${esc(fH(tot))}</b><span>שעות</span></div><div class="stat"><b>${rate?esc(money(tot/36e5*rate)):'—'}</b><span>לתשלום (משוער)</span></div></div>
+   <p class="note" style="margin:-4px 0 12px">סיכום ${esc(rangeTxt(month,hf))}</p>
+   ${foldHtml('mgr',month,days,true)}`;
+}
+window.onPeriod=s=>s==='mgr'&&renderDetail();
+
+const detail=$('#detail');
+detail.addEventListener('change',async e=>{
+  if(e.target.id==='mon')setMonth(e.target.value);
+  if(e.target.id==='rate'){try{await fs.doc('employees/'+sel).update({rate:Number(e.target.value)||0});toast('השכר עודכן')}catch(er){fail(er)}}
+});
+detail.addEventListener('click',async e=>{
+  const t=e.target.closest('button')||e.target;
+  if(t.id==='mBtn'){setMenu(document.querySelector('.mpop').hidden);return}
+  if(t.classList.contains('mi')&&t.id!=='rmEmp')setMenu(false);
+  if(t.id==='addEmp')openQr();
+  else if(t.id==='addShift')openEdit(null);
+  else if(t.id==='xlsx')exportXlsx();
+  else if(t.id==='json')exportJson();
+  else if(t.id==='clean')openClean();
+  else if(t.dataset&&t.dataset.edit)openEdit(t.dataset.edit);
+  else if(t.hasAttribute&&t.hasAttribute('data-close')){
+    const raw=raws[sel];if(!raw||!raw.open)return;
+    try{const ref=fs.doc('employees/'+sel),b=fs.batch();b.set(ref.collection('shifts').doc(shiftIdOf(raw.open)),{i:raw.open,o:FV.serverTimestamp()});b.update(ref,{open:null});await b.commit();toast('המשמרת נסגרה')}catch(er){fail(er)}
+  }
+  else if(t.id==='rmEmp'){
+    if(!t.dataset.sure){t.dataset.sure=1;t.querySelector('span').textContent='ללחוץ שוב — ימחקו העובד/ת וכל השעות';return}
+    setMenu(false);
+    try{const ref=fs.doc('employees/'+sel),q=await ref.collection('shifts').get();await deleteDocs(q.docs.map(d=>d.ref));await ref.delete();sel=null;toast('העובד/ת הוסר/ה')}catch(er){fail(er)}
+  }
+});
+async function deleteDocs(refs){for(let i=0;i<refs.length;i+=400){const b=fs.batch();refs.slice(i,i+400).forEach(r=>b.delete(r));await b.commit()}}
+
+/* ---------- edit shift ---------- */
+let editId=null;
+function openEdit(id){
+  editId=id;const s=id?listOf(sel).find(x=>x.id===id):null;
+  $('#edT').textContent=s?'עריכת משמרת':'משמרת חדשה';
+  $('#edDate').value=isoDate(s?s.i:Date.now());$('#edIn').value=s?isoTime(s.i):'09:00';$('#edOut').value=s?isoTime(s.o):'17:00';
+  const del=$('#edDel');del.hidden=!s;delete del.dataset.sure;del.textContent='מחיקת המשמרת';
+  $('#edD').showModal();$('#edT').focus();
+}
+$('#edCancel').addEventListener('click',()=>$('#edD').close());
+$('#edF').addEventListener('submit',async e=>{
+  e.preventDefault();
+  const [y,m,dd]=$('#edDate').value.split('-').map(Number),[h1,m1]=$('#edIn').value.split(':').map(Number),[h2,m2]=$('#edOut').value.split(':').map(Number);
+  const i=new Date(y,m-1,dd,h1,m1).getTime();let o=new Date(y,m-1,dd,h2,m2).getTime();if(o<=i)o+=864e5;
+  const col=fs.collection('employees/'+sel+'/shifts');
+  try{
+    if(editId)await col.doc(editId).update({i:TS.fromMillis(i),o:TS.fromMillis(o)});
+    else await col.doc('m'+Date.now()).set({i:TS.fromMillis(i),o:TS.fromMillis(o)});
+    if(ym(i)!==month)toast('נשמר בחודש '+ym(i));else toast('נשמר');
+    $('#edD').close();
+  }catch(er){fail(er)}
+});
+$('#edDel').addEventListener('click',async e=>{
+  const b=e.currentTarget;if(!b.dataset.sure){b.dataset.sure=1;b.textContent='ללחוץ שוב לאישור המחיקה';return}
+  try{await fs.doc('employees/'+sel+'/shifts/'+editId).delete();$('#edD').close();toast('המשמרת נמחקה')}catch(er){fail(er)}
+});
+
+/* ---------- QR ---------- */
+const joinUrl=()=>new URL('oved.html',location.href).href;
+function openQr(){
+  const q=$('#qr');q.innerHTML='';
+  if(window.QRCode)new QRCode(q,{text:joinUrl(),width:220,height:220,colorDark:'#10142a',colorLight:'#ffffff'});else q.textContent='לא ניתן ליצור QR כרגע';
+  $('#qrUrl').textContent=joinUrl();$('#qrD').showModal();
+}
+$('#qrClose').addEventListener('click',()=>$('#qrD').close());
+$('#copyUrl').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(joinUrl());toast('הקישור הועתק')}catch{toast('ההעתקה נחסמה')}});
+
+/* ---------- Excel export: summary + sheet per employee, by day ---------- */
+function dayRows(id){
+  const hf=period.mgr,days=groupDays(listOf(id).filter(s=>s.o),null,month,hf).reverse();
+  return days.map(([k,l])=>[fD(l[0].i),fW(l[0].i),l.map(s=>fT(s.i)+'-'+fT(s.o)).join(', '),l.length,+(sumMs(l)/36e5).toFixed(2),fH(sumMs(l))]);
+}
+function exportXlsx(){
+  const ids=Object.keys(emps).sort((a,b)=>String(emps[a].name).localeCompare(String(emps[b].name),'he'));
+  if(!ids.length){toast('אין עובדים לייצוא');return}
+  const hf=period.mgr,tag=month+(hf==='1'?'-1-15':hf==='2'?'-16-31':'');
+  const sum=[['שם','טלפון','תפקיד','ימי עבודה','שעות (עשרוני)','שעות (ש.דד)','שכר לשעה','לתשלום']];
+  const per=ids.map(id=>{const d=emps[id],r=dayRows(id),h=r.reduce((a,x)=>a+x[4],0);
+    sum.push([d.name,d.phone||'',d.position||'',r.length,+h.toFixed(2),fH(h*36e5),Number(d.rate)||'',d.rate?+(h*d.rate).toFixed(2):'']);return [d,r]});
+  const title=[['שעון נוכחות — '+rangeTxt(month,hf)],[]];
+  if(!window.XLSX){ // fallback: CSV with BOM so Excel reads Hebrew
+    const csv=title.concat(sum).map(r=>r.map(c=>'"'+String(c).replace(/"/g,'""')+'"').join(',')).join('\r\n');
+    download('shaon-'+tag+'.csv',new Blob(['﻿'+csv],{type:'text/csv'}));toast('יוצא כקובץ CSV (אקסל לא נטען)');return;
+  }
+  const wb=XLSX.utils.book_new();wb.Workbook={Views:[{RTL:true}]};
+  const ws=XLSX.utils.aoa_to_sheet(title.concat(sum));ws['!cols']=[{wch:18},{wch:13},{wch:12},{wch:10},{wch:13},{wch:12},{wch:10},{wch:10}];
+  XLSX.utils.book_append_sheet(wb,ws,'סיכום');
+  const used=new Set(['סיכום']);
+  for(const [d,r] of per){
+    let n=String(d.name||'עובד').replace(/[\\\/\?\*\[\]:]/g,' ').slice(0,28)||'עובד',k=n,c=2;while(used.has(k))k=n+' '+c++;used.add(k);
+    const h=r.reduce((a,x)=>a+x[4],0);
+    const s=XLSX.utils.aoa_to_sheet([[d.name+' — '+rangeTxt(month,hf)],[],['תאריך','יום','משמרות','מס׳ משמרות','שעות (עשרוני)','שעות (ש.דד)'],...r,[],['סה"כ','','',r.reduce((a,x)=>a+x[3],0),+h.toFixed(2),fH(h*36e5)]]);
+    s['!cols']=[{wch:10},{wch:8},{wch:30},{wch:11},{wch:13},{wch:12}];
+    XLSX.utils.book_append_sheet(wb,s,k);
+  }
+  XLSX.writeFile(wb,'shaon-'+tag+'.xlsx');toast('הקובץ ירד');
+}
+
+/* ---------- JSON backup: one file with every employee and all shifts ---------- */
+async function exportJson(){
+  toast('מכין גיבוי…');
+  try{
+    const out={app:'shaon',exportedAt:new Date().toISOString(),employees:[]};
+    for(const id of Object.keys(emps)){
+      const d=emps[id],q=await fs.collection('employees/'+id+'/shifts').get();
+      out.employees.push({id,name:d.name||'',phone:d.phone||'',position:d.position||'',email:d.email||'',rate:Number(d.rate)||0,
+        openSince:d.open?new Date(toMs(d.open)).toISOString():null,
+        shifts:q.docs.map(x=>{const v=x.data();return{id:x.id,in:new Date(toMs(v.i)).toISOString(),out:v.o?new Date(toMs(v.o)).toISOString():null}}).sort((a,b)=>a.in<b.in?-1:1)});
+    }
+    download('shaon-backup-'+isoDate(Date.now())+'.json',new Blob([JSON.stringify(out,null,2)],{type:'application/json'}));toast('הגיבוי ירד');
+  }catch(e){fail(e)}
+}
+
+/* ---------- clean old data ---------- */
+function openClean(){const d=new Date();$('#clrDate').value=isoDate(new Date(d.getFullYear(),d.getMonth(),1));const g=$('#clrGo');delete g.dataset.sure;g.textContent='מחיקה';$('#clrD').showModal();$('#clrT').focus()}
+$('#clrCancel').addEventListener('click',()=>$('#clrD').close());
+$('#clrGo').addEventListener('click',async e=>{
+  const g=e.currentTarget,v=$('#clrDate').value;if(!v){toast('בחרו תאריך');return}
+  const [y,m,dd]=v.split('-').map(Number),cut=new Date(y,m-1,dd).getTime();
+  if(!g.dataset.sure){g.dataset.sure=1;g.textContent='ללחוץ שוב — מחיקה של כל המשמרות לפני '+fD(cut)+'.'+y;return}
+  g.disabled=true;let n=0;
+  try{for(const id of Object.keys(emps)){const q=await fs.collection('employees/'+id+'/shifts').where('i','<',TS.fromMillis(cut)).get();n+=q.size;await deleteDocs(q.docs.map(d=>d.ref))}
+    $('#clrD').close();toast(n?'נמחקו '+n+' משמרות':'לא היו משמרות למחיקה');
+  }catch(er){fail(er)}
+  g.disabled=false;
+});
+}
+</script>
+</body>
+</html>
