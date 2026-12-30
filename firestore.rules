@@ -1,0 +1,63 @@
+rules_version = '2';
+// שעון נוכחות — חוקי אבטחה
+// * עובד קורא וכותב רק את המסמך והמשמרות שלו.
+// * שעת כניסה ויציאה נקבעות לפי השעון של השרת — אי אפשר לזייף שעה מהטלפון.
+// * עובד יכול להוסיף/לערוך משמרות שלו — הן מסומנות אצל המנהל. מחיקה: רק המנהל.
+// * המנהל (לפי המייל למטה) רואה ועורך הכל.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isSelf(uid) { return signedIn() && request.auth.uid == uid; }
+    function isManager() {
+      return signedIn() && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in [
+          'lironkfarnetter@gmail.com'   // ← מייל המנהל, באותיות קטנות בלבד
+        ];
+    }
+    function empPath(uid) { return /databases/$(database)/documents/employees/$(uid); }
+
+    match /employees/{uid} {
+      allow read: if isManager() || isSelf(uid);
+      allow delete: if isManager();
+
+      allow create: if isManager() || (isSelf(uid)
+        && request.resource.data.keys().hasOnly(['name','phone','position','email','joined','open'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 80
+        && request.resource.data.open == null);
+
+      allow update: if isManager() || (isSelf(uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['open','name','phone','position'])
+        && request.resource.data.name is string && request.resource.data.name.size() > 0
+        && (
+          // בלי שינוי בכניסה (עדכון פרטים)
+          request.resource.data.open == resource.data.open
+          // כניסה: רק כשאין משמרת פתוחה, ורק בשעת השרת
+          || (resource.data.open == null && request.resource.data.open == request.time)
+          // יציאה (המשמרת עצמה נבדקת בחוק של shifts)
+          || (resource.data.open != null && request.resource.data.open == null)
+        ));
+
+      // משמרת שהעובד הוסיף/ערך בעצמו: מסומנת e=true ונראית אצל המנהל
+      function selfEdit() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['i','o','e','eAt']) && d.e == true && d.eAt == request.time
+          && d.i is timestamp && d.o is timestamp
+          && d.o > d.i && d.o <= d.i + duration.value(24, 'h')
+          && d.o <= request.time + duration.value(2, 'm');
+      }
+
+      match /shifts/{sid} {
+        allow read: if isManager() || isSelf(uid);
+        allow delete: if isManager();
+        allow update: if isManager() || (isSelf(uid) && selfEdit());
+        allow create: if isManager() || (isSelf(uid) && (selfEdit() || (
+          get(empPath(uid)).data.open != null
+          && request.resource.data.keys().hasOnly(['i','o'])
+          && request.resource.data.i == get(empPath(uid)).data.open
+          && request.resource.data.o == request.time)));
+      }
+    }
+  }
+}
