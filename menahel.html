@@ -5,8 +5,17 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#1240e0">
 <title>שעון נוכחות — מנהל</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+<link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
+<link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin>
+<link rel="preconnect" href="https://securetoken.googleapis.com" crossorigin>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<!-- Firebase downloads in parallel with the page (defer keeps order, runs before DOMContentLoaded) -->
+<script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<!-- font never blocks the first paint -->
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700&display=swap" onload="this.onload=null;this.rel='stylesheet'">
 <style>
 /* שעון נוכחות — עיצוב משותף לדף העובד ולדף המנהל */
 
@@ -198,6 +207,15 @@ dialog::backdrop{background:#0a0d18aa}
   <div class="row"><button class="dang" id="clrGo" style="border:1.5px solid var(--out)">מחיקה</button><button class="ghost" id="clrCancel">ביטול</button></div>
 </dialog>
 
+<dialog id="storeD">
+  <h2 id="storeT" tabindex="-1" style="outline:none">מיקום החנות</h2>
+  <p class="sub" style="margin:0" id="storeNow"></p>
+  <p class="note">עומדים בתוך החנות ולוחצים על הכפתור. מכאן עובדים יוכלו להיכנס ולצאת ממשמרת רק בטווח שתגדירו.</p>
+  <label for="storeR">רדיוס מותר (מטרים)</label><input id="storeR" type="number" inputmode="numeric" min="10" max="1000" step="5" value="20">
+  <div class="row"><button class="pri" type="button" id="storeHere">שמירת המיקום שלי עכשיו</button></div>
+  <div class="row" style="margin-top:6px"><button class="sec" type="button" id="storeSaveR">עדכון רדיוס בלבד</button><button class="dang" type="button" id="storeOff">ביטול ההגבלה</button></div>
+  <div class="row" style="margin-top:6px"><button class="ghost" type="button" id="storeClose">סגירה</button></div>
+</dialog>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -215,11 +233,6 @@ window.FIREBASE_CONFIG = {
 window.MANAGER_EMAILS = ["lironkfarnetter@gmail.com"];
 
 </script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script>
 /* שעון נוכחות — קוד משותף לדף העובד ולדף המנהל */
 const $=s=>document.querySelector(s);
@@ -280,11 +293,22 @@ function download(name,blob){const a=document.createElement('a');a.href=URL.crea
 const CFG=window.FIREBASE_CONFIG||{};
 const configured=!!CFG.apiKey&&!/^PASTE/.test(CFG.apiKey);
 let auth=null,fs=null,TS=null,FV=null;
-if(configured&&window.firebase){
+/* Firebase loads with `defer`; pages call onFirebase(fn) and fn runs as soon as it is ready. */
+function fbInit(){
+  if(fs||!configured||!window.firebase)return !!fs;
   firebase.initializeApp(CFG);auth=firebase.auth();fs=firebase.firestore();
+  // offline cache: reopening the app shows data instantly, writes made offline are sent later
+  fs.enablePersistence({synchronizeTabs:true}).catch(()=>{});
   TS=firebase.firestore.Timestamp;FV=firebase.firestore.FieldValue;
   auth.getRedirectResult().catch(e=>{console.error(e);toast('ההתחברות נכשלה')});
+  return true;
 }
+function onFirebase(fn){const go=()=>{fbInit();fn()};document.readyState==='loading'?document.addEventListener('DOMContentLoaded',go):go()}
+const loaded={};
+function loadScript(src){return loaded[src]||(loaded[src]=new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>{delete loaded[src];no(new Error('load '+src))};document.head.appendChild(s)}))}
+/* distance in metres between two lat/lng points */
+function distM(a,b,c,d){const R=6371e3,r=x=>x*Math.PI/180,dl=r(c-a),dn=r(d-b),h=Math.sin(dl/2)**2+Math.cos(r(a))*Math.cos(r(c))*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(h))}
+function getPos(opts){return new Promise((ok,no)=>{if(!navigator.geolocation)return no({code:2});navigator.geolocation.getCurrentPosition(ok,no,opts)})}
 const shiftIdOf=ts=>String(ts.seconds*1000+Math.floor(ts.nanoseconds/1e6));
 async function signIn(){
   const p=new firebase.auth.GoogleAuthProvider();p.setCustomParameters({prompt:'select_account'});
@@ -303,18 +327,22 @@ $('#gsign').addEventListener('click',async()=>{const b=$('#gsign');b.disabled=tr
 $('#out').addEventListener('click',()=>auth.signOut());
 
 function stopAll(){empSub&&empSub();empSub=null;for(const k in shSubs)shSubs[k]();shSubs={};emps={};raws={};shiftsBy={};sel=null}
-if(!configured||!auth){$('#loadmsg').textContent='האפליקציה עוד לא הוגדרה: צריך למלא את הקובץ firebase-config.js.'}
-else auth.onAuthStateChanged(u=>{
+let store=null,storeSub=null;
+onFirebase(()=>{
+if(!configured||!auth){$('#loadmsg').textContent='האפליקציה עוד לא הוגדרה: צריך למלא את הקובץ firebase-config.js.';return}
+auth.onAuthStateChanged(u=>{
   stopAll();user=u;$('#acct').hidden=!u;
   if(!u){show('v-sign');return}
   $('#who').textContent=u.email||'';
   if(!MGR.includes(String(u.email||'').toLowerCase())){$('#denyTxt').textContent='החשבון '+(u.email||'')+' לא מוגדר כמנהל.';show('v-deny');return}
   show('v-mgr');renderMgr();
+  storeSub&&storeSub();storeSub=fs.doc('settings/store').onSnapshot(s=>{store=s.exists?s.data():null;renderStore()},()=>{store=null;renderStore()});
   empSub=fs.collection('employees').onSnapshot(q=>{
     emps={};raws={};
     for(const d of q.docs){raws[d.id]=d.data();emps[d.id]=d.data({serverTimestamps:'estimate'})}
     syncShiftSubs();renderMgr();
   },e=>{fail(e);if(e.code==='permission-denied'){$('#denyTxt').textContent='המייל מוגדר בקובץ ההגדרות אבל לא בחוקי האבטחה (firestore.rules).';show('v-deny')}});
+});
 });
 
 /* one live subscription per employee for the month on screen */
@@ -350,11 +378,12 @@ const ic={
  xls:'<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M9 13l4 5M13 13l-4 5"/>',
  json:'<path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1M16 3h1a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0-2 2v5a2 2 0 0 1-2 2h-1"/>',
  clean:'<path d="M3 6h18M19 6l-1 14H6L5 6M10 11v6M14 11v6"/>',
- rm:'<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>'};
+ rm:'<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>',
+ pin:'<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>'};
 const mi=(id,icon,txt,cls='')=>`<button role="menuitem" class="mi ${cls}" id="${id}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ic[icon]}</svg><span>${txt}</span></button>`;
 function menuHtml(hasEmp){
   return `<div class="menu"><button class="mbtn" id="mBtn" aria-label="תפריט" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button>
-   <div class="mpop" role="menu" hidden>${mi('addEmp','add','הוספת עובד (QR)')}${hasEmp?mi('addShift','shift','הוספת משמרת ידנית'):''}<hr>${mi('xlsx','xls','ייצוא לאקסל (כל העובדים)')}${mi('json','json','גיבוי JSON (כל הנתונים)')}${mi('clean','clean','ניקוי נתונים ישנים','dang')}${hasEmp?'<hr>'+mi('rmEmp','rm','הסרת העובד/ת','dang'):''}</div></div>`;
+   <div class="mpop" role="menu" hidden>${mi('addEmp','add','הוספת עובד (QR)')}${hasEmp?mi('addShift','shift','הוספת משמרת ידנית'):''}<hr>${mi('xlsx','xls','ייצוא לאקסל (כל העובדים)')}${mi('storeLoc','pin','מיקום החנות')}${mi('json','json','גיבוי JSON (כל הנתונים)')}${mi('clean','clean','ניקוי נתונים ישנים','dang')}${hasEmp?'<hr>'+mi('rmEmp','rm','הסרת העובד/ת','dang'):''}</div></div>`;
 }
 function setMenu(open){const b=$('#mBtn'),p=document.querySelector('.mpop');if(!b||!p)return;p.hidden=!open;b.setAttribute('aria-expanded',String(open));if(open)p.querySelector('.mi')?.focus()}
 document.addEventListener('click',e=>{if(!e.target.closest('.menu'))setMenu(false)});
@@ -385,6 +414,7 @@ detail.addEventListener('click',async e=>{
   else if(t.id==='addShift')openEdit(null);
   else if(t.id==='xlsx')exportXlsx();
   else if(t.id==='json')exportJson();
+  else if(t.id==='storeLoc')openStore();
   else if(t.id==='clean')openClean();
   else if(t.dataset&&t.dataset.edit)openEdit(t.dataset.edit);
   else if(t.hasAttribute&&t.hasAttribute('data-close')){
@@ -397,6 +427,26 @@ detail.addEventListener('click',async e=>{
     try{const ref=fs.doc('employees/'+sel),q=await ref.collection('shifts').get();await deleteDocs(q.docs.map(d=>d.ref));await ref.delete();sel=null;toast('העובד/ת הוסר/ה')}catch(er){fail(er)}
   }
 });
+/* ---------- store location (geofence) ---------- */
+function renderStore(){const n=$('#storeNow');if(!n)return;
+  n.textContent=store&&store.on!==false&&typeof store.lat==='number'
+    ?'פעיל: כניסה ויציאה רק עד '+(store.r||20)+' מ׳ מהחנות'+(store.acc?' (דיוק המדידה '+Math.round(store.acc)+' מ׳)':'')
+    :'לא מוגדר — כרגע אפשר להיכנס ולצאת מכל מקום.'}
+function openStore(){$('#storeR').value=(store&&store.r)||20;renderStore();$('#storeD').showModal();$('#storeT').focus()}
+$('#storeClose').addEventListener('click',()=>$('#storeD').close());
+const radius=()=>Math.min(1000,Math.max(10,Number($('#storeR').value)||20));
+$('#storeHere').addEventListener('click',async e=>{
+  const b=e.currentTarget;b.disabled=true;b.textContent='מאתר מיקום…';
+  try{
+    const p=await getPos({enableHighAccuracy:true,timeout:20000,maximumAge:0});
+    await fs.doc('settings/store').set({lat:p.coords.latitude,lng:p.coords.longitude,acc:p.coords.accuracy||0,r:radius(),on:true,at:FV.serverTimestamp()});
+    toast(p.coords.accuracy>30?'נשמר, אבל הדיוק נמוך ('+Math.round(p.coords.accuracy)+' מ׳) — כדאי לנסות שוב ליד הכניסה':'מיקום החנות נשמר');
+  }catch(er){er&&er.code===1?toast('צריך לאשר גישה למיקום בדפדפן'):er&&typeof er.code==='number'&&er.code<=3?toast('לא הצלחנו לאתר מיקום, נסו שוב'):fail(er)}
+  b.disabled=false;b.textContent='שמירת המיקום שלי עכשיו';
+});
+$('#storeSaveR').addEventListener('click',async()=>{if(!store){toast('קודם שומרים מיקום');return}try{await fs.doc('settings/store').update({r:radius(),on:true});toast('הרדיוס עודכן')}catch(er){fail(er)}});
+$('#storeOff').addEventListener('click',async()=>{if(!store){toast('אין הגבלה פעילה');return}try{await fs.doc('settings/store').update({on:false});toast('ההגבלה בוטלה')}catch(er){fail(er)}});
+
 async function deleteDocs(refs){for(let i=0;i<refs.length;i+=400){const b=fs.batch();refs.slice(i,i+400).forEach(r=>b.delete(r));await b.commit()}}
 
 /* ---------- edit shift ---------- */
@@ -428,8 +478,10 @@ $('#edDel').addEventListener('click',async e=>{
 
 /* ---------- QR ---------- */
 const joinUrl=()=>new URL('oved.html',location.href).href;
-function openQr(){
-  const q=$('#qr');q.innerHTML='';
+async function openQr(){
+  const q=$('#qr');q.textContent='טוען…';
+  try{await loadScript('https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js')}catch{}
+  q.innerHTML='';
   if(window.QRCode)new QRCode(q,{text:joinUrl(),width:220,height:220,colorDark:'#10142a',colorLight:'#ffffff'});else q.textContent='לא ניתן ליצור QR כרגע';
   $('#qrUrl').textContent=joinUrl();$('#qrD').showModal();
 }
@@ -441,7 +493,9 @@ function dayRows(id){
   const hf=period.mgr,days=groupDays(listOf(id).filter(s=>s.o),null,month,hf).reverse();
   return days.map(([k,l])=>[fD(l[0].i),fW(l[0].i),l.map(s=>fT(s.i)+'-'+fT(s.o)).join(', '),l.length,+(sumMs(l)/36e5).toFixed(2),fH(sumMs(l))]);
 }
-function exportXlsx(){
+async function exportXlsx(){
+  toast('מכין קובץ…');
+  try{await loadScript('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js')}catch{}
   const ids=Object.keys(emps).sort((a,b)=>String(emps[a].name).localeCompare(String(emps[b].name),'he'));
   if(!ids.length){toast('אין עובדים לייצוא');return}
   const hf=period.mgr,tag=month+(hf==='1'?'-1-15':hf==='2'?'-16-31':'');

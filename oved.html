@@ -5,8 +5,17 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#1240e0">
 <title>שעון נוכחות</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+<link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
+<link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin>
+<link rel="preconnect" href="https://securetoken.googleapis.com" crossorigin>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<!-- Firebase downloads in parallel with the page (defer keeps order, runs before DOMContentLoaded) -->
+<script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<!-- font never blocks the first paint -->
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700&display=swap" onload="this.onload=null;this.rel='stylesheet'">
 <style>
 /* שעון נוכחות — עיצוב משותף לדף העובד ולדף המנהל */
 
@@ -175,6 +184,7 @@ dialog::backdrop{background:#0a0d18aa}
       <p class="sub" id="today"></p>
       <button class="clock" id="clock"></button>
       <div class="status" id="status"></div>
+      <div class="note" id="geo" style="min-height:20px"></div>
       <div class="timer" id="timer"></div>
       <div class="stats">
         <div class="stat"><b id="sMonth">0.00</b><span>שעות בחודש</span></div>
@@ -218,9 +228,6 @@ window.FIREBASE_CONFIG = {
 window.MANAGER_EMAILS = ["lironkfarnetter@gmail.com"];
 
 </script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <script>
 /* שעון נוכחות — קוד משותף לדף העובד ולדף המנהל */
 const $=s=>document.querySelector(s);
@@ -281,11 +288,22 @@ function download(name,blob){const a=document.createElement('a');a.href=URL.crea
 const CFG=window.FIREBASE_CONFIG||{};
 const configured=!!CFG.apiKey&&!/^PASTE/.test(CFG.apiKey);
 let auth=null,fs=null,TS=null,FV=null;
-if(configured&&window.firebase){
+/* Firebase loads with `defer`; pages call onFirebase(fn) and fn runs as soon as it is ready. */
+function fbInit(){
+  if(fs||!configured||!window.firebase)return !!fs;
   firebase.initializeApp(CFG);auth=firebase.auth();fs=firebase.firestore();
+  // offline cache: reopening the app shows data instantly, writes made offline are sent later
+  fs.enablePersistence({synchronizeTabs:true}).catch(()=>{});
   TS=firebase.firestore.Timestamp;FV=firebase.firestore.FieldValue;
   auth.getRedirectResult().catch(e=>{console.error(e);toast('ההתחברות נכשלה')});
+  return true;
 }
+function onFirebase(fn){const go=()=>{fbInit();fn()};document.readyState==='loading'?document.addEventListener('DOMContentLoaded',go):go()}
+const loaded={};
+function loadScript(src){return loaded[src]||(loaded[src]=new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>{delete loaded[src];no(new Error('load '+src))};document.head.appendChild(s)}))}
+/* distance in metres between two lat/lng points */
+function distM(a,b,c,d){const R=6371e3,r=x=>x*Math.PI/180,dl=r(c-a),dn=r(d-b),h=Math.sin(dl/2)**2+Math.cos(r(a))*Math.cos(r(c))*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(h))}
+function getPos(opts){return new Promise((ok,no)=>{if(!navigator.geolocation)return no({code:2});navigator.geolocation.getCurrentPosition(ok,no,opts)})}
 const shiftIdOf=ts=>String(ts.seconds*1000+Math.floor(ts.nanoseconds/1e6));
 async function signIn(){
   const p=new firebase.auth.GoogleAuthProvider();p.setCustomParameters({prompt:'select_account'});
@@ -306,39 +324,65 @@ function anon(){show('v-load');$('#loadmsg').textContent='מתחבר…';
     show('v-sign')})}
 $('#retry').addEventListener('click',anon);
 
-if(!configured||!auth){$('#loadmsg').textContent='האפליקציה עוד לא הוגדרה: צריך למלא את הקובץ firebase-config.js.'}
-else auth.onAuthStateChanged(u=>{
-  subs.forEach(f=>f());subs=[];emp=null;empRaw=null;shifts=[];user=u;
-  if(!u){if(!tries++)anon();else show('v-sign');return}
-  show('v-load');$('#loadmsg').textContent='טוען…';
+/* instant first paint: show the last known state while Firebase connects (button waits for live data) */
+let live=false,cache=null;
+try{cache=JSON.parse(localStorage.getItem('shaon_c')||'null')}catch{}
+if(cache&&cache.emp&&cache.m===month){emp=cache.emp;shifts=cache.shifts||[];show('v-emp');render()}
+function saveCache(){if(!live||!user||!emp)return;try{localStorage.setItem('shaon_c',JSON.stringify({uid:user.uid,m:month,emp:{name:emp.name,open:toMs(emp.open)},shifts:shifts.slice(-120)}))}catch{}}
+
+/* ---------- store location (geofence) ---------- */
+let store=null,lastPos=null,geoErr=null,geoWatch=null;
+const geoOn=()=>!!(store&&store.on!==false&&typeof store.lat==='number');
+function warmGeo(){if(geoWatch!==null||!navigator.geolocation)return;
+  geoWatch=navigator.geolocation.watchPosition(p=>{lastPos=p;geoErr=null;renderGeo()},e=>{geoErr=e;renderGeo()},{enableHighAccuracy:true,maximumAge:10000,timeout:20000})}
+function distOf(p){return distM(p.coords.latitude,p.coords.longitude,store.lat,store.lng)}
+// allowed when the GPS circle (accuracy, capped at 30 m) touches the store radius
+function inRange(p){return distOf(p)-Math.min(p.coords.accuracy||0,30)<=(store.r||20)}
+function renderGeo(){const g=$('#geo');if(!g)return;
+  if(!geoOn()){g.textContent='';return}
+  if(geoErr&&geoErr.code===1){g.innerHTML='<span style="color:var(--out)">צריך לאשר גישה למיקום כדי להיכנס ולצאת ממשמרת</span>';return}
+  if(!lastPos){g.textContent='מאתר מיקום…';return}
+  const d=Math.round(distOf(lastPos));
+  g.innerHTML=inRange(lastPos)?'<span style="color:var(--go)">בטווח החנות · '+d+' מ׳</span>':'<span style="color:var(--out)">מחוץ לטווח · '+d+' מ׳ מהחנות (מותר עד '+(store.r||20)+')</span>';
+}
+
+onFirebase(()=>{
+if(!configured||!auth){$('#loadmsg').textContent='האפליקציה עוד לא הוגדרה: צריך למלא את הקובץ firebase-config.js.';show('v-load');return}
+auth.onAuthStateChanged(u=>{
+  subs.forEach(f=>f());subs=[];empRaw=null;user=u;live=false;
+  if(!u){emp=null;shifts=[];if(!tries++)anon();else show('v-sign');return}
+  const keep=cache&&cache.uid===u.uid&&emp;
+  if(!keep){emp=null;shifts=[];show('v-load');$('#loadmsg').textContent='טוען…'}
   clearTimeout(window.__lt);window.__lt=setTimeout(()=>{if(!$('#v-load').hidden)$('#loadmsg').textContent='החיבור למסד הנתונים לא מצליח. בדקו שב‑Firestore קיים מסד בשם (default) ושהאינטרנט פעיל.'},12000);
   const ref=fs.doc('employees/'+u.uid);
   subs.push(ref.onSnapshot({includeMetadataChanges:true},s=>{
-    pending=s.metadata.hasPendingWrites;
+    pending=s.metadata.hasPendingWrites;live=true;
     empRaw=s.exists?s.data():null;
     emp=s.exists?s.data({serverTimestamps:'estimate'}):null;
     route();
   },e=>{fail(e);$('#loadmsg').textContent='לא ניתן לטעון את הנתונים כרגע.';show('v-load')}));
   subShifts();
+  subs.push(fs.doc('settings/store').onSnapshot(s=>{store=s.exists?s.data():null;if(geoOn())warmGeo();renderGeo()},()=>{store=null;renderGeo()}));
+});
 });
 let shSub=null;
 function subShifts(){
   shSub&&shSub();const [a,b]=monthRange(month);shifts=[];
   shSub=fs.collection('employees/'+user.uid+'/shifts').where('i','>=',TS.fromMillis(a)).where('i','<',TS.fromMillis(b)).onSnapshot(q=>{
     shifts=q.docs.map(d=>{const x=d.data({serverTimestamps:'estimate'});return{id:d.id,i:toMs(x.i),o:toMs(x.o),e:!!x.e}});
-    if(emp)render();
+    if(emp){render();saveCache()}
   },fail);
 }
 
 function route(){
-  if(!emp){show('v-join');return}
-  show('v-emp');render();
+  if(!emp){try{localStorage.removeItem('shaon_c')}catch{}show('v-join');return}
+  show('v-emp');render();saveCache();
 }
 function render(){
   const openMs=toMs(emp.open),on=!!openMs,m=month,cur=m===ym(Date.now());
   $('#hello').textContent='היי '+String(emp.name||'').split(' ')[0];
   $('#today').textContent=new Date().toLocaleDateString('he-IL',{weekday:'long',day:'numeric',month:'long'});
-  const c=$('#clock');c.classList.toggle('on',on);c.disabled=busy||pending;
+  const c=$('#clock');c.classList.toggle('on',on);c.disabled=busy||pending||!live;
   c.innerHTML=on?'יציאה<small>לחיצה לסיום משמרת</small>':'כניסה<small>לחיצה לתחילת משמרת</small>';
   $('#status').innerHTML=on?'במשמרת מאז <b>'+esc(fT(openMs))+'</b>':'לא במשמרת כרגע';
   const done=shifts.filter(s=>s.o&&ym(s.i)===m);
@@ -347,15 +391,24 @@ function render(){
   const days=groupDays(shifts,openMs,m,'all');
   $('#sCount').textContent=days.length;
   $('#myList').innerHTML=foldHtml('emp',m,groupDays(shifts,openMs,m,period.emp),true);
-  window.onTick();
+  window.onTick();renderGeo();
 }
 window.onPeriod=()=>emp&&render();
 window.onTick=()=>{if(emp){const o=toMs(emp.open);$('#timer').textContent=o?fClock(Date.now()-o):''}};
 
 $('#clock').addEventListener('click',async()=>{
-  if(busy||pending||!emp)return;
+  if(busy||pending||!emp||!live)return;
   busy=true;$('#clock').disabled=true;
   const ref=fs.doc('employees/'+user.uid);
+  if(geoOn()){
+    let p=lastPos;
+    if(!p||Date.now()-p.timestamp>30000){
+      $('#clock').innerHTML='בודק מיקום…';
+      try{p=await getPos({enableHighAccuracy:true,timeout:12000,maximumAge:5000});lastPos=p;geoErr=null}
+      catch(e){geoErr=e;toast(e&&e.code===1?'צריך לאשר גישה למיקום בדפדפן':'לא הצלחנו לאתר מיקום — נסו שוב בעוד רגע');busy=false;render();return}
+    }
+    if(!inRange(p)){toast('אפשר להיכנס ולצאת רק בחנות — את/ה '+Math.round(distOf(p))+' מ׳ ממנה');busy=false;render();return}
+  }
   try{
     if(empRaw.open){
       const b=fs.batch();

@@ -17,6 +17,12 @@ service cloud.firestore {
     }
     function empPath(uid) { return /databases/$(database)/documents/employees/$(uid); }
 
+    // מיקום החנות (הגבלת כניסה/יציאה לפי מרחק): כולם קוראים, רק המנהל משנה
+    match /settings/{doc} {
+      allow read: if signedIn();
+      allow write: if isManager();
+    }
+
     match /employees/{uid} {
       allow read: if isManager() || isSelf(uid);
       allow delete: if isManager();
