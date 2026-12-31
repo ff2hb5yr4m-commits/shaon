@@ -327,7 +327,6 @@ $('#retry').addEventListener('click',anon);
 /* instant first paint: show the last known state while Firebase connects (button waits for live data) */
 let live=false,cache=null;
 try{cache=JSON.parse(localStorage.getItem('shaon_c')||'null')}catch{}
-if(cache&&cache.emp&&cache.m===month){emp=cache.emp;shifts=cache.shifts||[];show('v-emp');render()}
 function saveCache(){if(!live||!user||!emp)return;try{localStorage.setItem('shaon_c',JSON.stringify({uid:user.uid,m:month,emp:{name:emp.name,open:toMs(emp.open)},shifts:shifts.slice(-120)}))}catch{}}
 
 /* ---------- store location (geofence) ---------- */
@@ -391,7 +390,7 @@ function render(){
   const days=groupDays(shifts,openMs,m,'all');
   $('#sCount').textContent=days.length;
   $('#myList').innerHTML=foldHtml('emp',m,groupDays(shifts,openMs,m,period.emp),true);
-  window.onTick();renderGeo();
+  window.onTick&&window.onTick();renderGeo();
 }
 window.onPeriod=()=>emp&&render();
 window.onTick=()=>{if(emp){const o=toMs(emp.open);$('#timer').textContent=o?fClock(Date.now()-o):''}};
@@ -502,6 +501,8 @@ $('#joinF').addEventListener('submit',async e=>{
   try{await fs.doc('employees/'+user.uid).set({name,phone:$('#jp').value.trim(),position:$('#jr').value.trim(),email:'',joined:FV.serverTimestamp(),open:null});toast('ברוך/ה הבא/ה!')}
   catch(er){fail(er)}
 });
+/* instant first paint from the last saved state (runs last, after all functions exist) */
+try{if(cache&&cache.emp&&cache.m===month&&!live){emp=cache.emp;shifts=cache.shifts||[];show('v-emp');render()}}catch(e){console.error(e)}
 }
 </script>
 </body>
